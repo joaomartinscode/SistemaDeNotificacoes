@@ -24,9 +24,9 @@ public class EmailDeliveryChannel implements DeliveryChannel {
     private static final Logger log = LoggerFactory.getLogger(EmailDeliveryChannel.class);
 
     static final int DEFAULT_MAX_SEND_ATTEMPTS = 3;
-    static final long DEFAULT_INITIAL_BACKOFF_MS = 4500L;
-    static final long DEFAULT_MAX_BACKOFF_MS = 30000L;
-    static final long DEFAULT_MAX_GLOBAL_PAUSE_MS = 20000L;
+    static final long DEFAULT_INITIAL_BACKOFF_MS = 4500;
+    static final long DEFAULT_MAX_BACKOFF_MS = 30000;
+    static final long DEFAULT_MAX_GLOBAL_PAUSE_MS = 20000;
 
     @Autowired
     private JavaMailSender mailSender;
@@ -40,9 +40,7 @@ public class EmailDeliveryChannel implements DeliveryChannel {
     private final long maxGlobalPauseMs;
 
     private final Object sendLock = new Object();
-    private long globalPauseMs = 0L;
-
-    private final Map<String, List<String>> bouncedRecipientsByMessageId = new ConcurrentHashMap<>();
+    private long globalPauseMs = 0;
 
     public EmailDeliveryChannel() {
         this(DEFAULT_MAX_SEND_ATTEMPTS, DEFAULT_INITIAL_BACKOFF_MS, DEFAULT_MAX_BACKOFF_MS, DEFAULT_MAX_GLOBAL_PAUSE_MS);
@@ -283,18 +281,7 @@ public class EmailDeliveryChannel implements DeliveryChannel {
     }
 
     @Override
-    public List<String> checkDeliveryStatus(List<String> messageIds) {
-        Map<String, List<String>> bouncedDetails = emailBounceDetector.findBouncedDetails(messageIds);
-        bouncedRecipientsByMessageId.putAll(bouncedDetails);
-        return new ArrayList<>(bouncedDetails.keySet());
-    }
-
-    @Override
-    public List<String> getFailedRecipients(String messageId) {
-        if (messageId == null) {
-            return List.of();
-        }
-        List<String> failed = bouncedRecipientsByMessageId.remove(messageId);
-        return failed != null ? failed : List.of();
+    public Map<String, List<String>> checkDeliveryStatus(List<String> messageIds) {
+        return emailBounceDetector.findBouncedDetails(messageIds);
     }
 }

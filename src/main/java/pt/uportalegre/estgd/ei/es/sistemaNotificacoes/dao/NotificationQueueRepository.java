@@ -1,6 +1,5 @@
 package pt.uportalegre.estgd.ei.es.sistemaNotificacoes.dao;
 
-import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.CrudRepository;
@@ -14,21 +13,20 @@ import java.util.List;
 
 public interface NotificationQueueRepository extends CrudRepository<NotificationQueueItem, Integer> {
 
-    @Query("SELECT q FROM NotificationQueueItem q " +
-            "WHERE q.status IN :statuses AND q.nextAttemptAt <= :now " +
-            "ORDER BY " +
-            "CASE " +
-            "  WHEN q.createdAt <= :agingThreshold THEN 4 " +
-            "  WHEN q.priority = pt.uportalegre.estgd.ei.es.sistemaNotificacoes.domain.Priority.HIGH THEN 3 " +
-            "  WHEN q.priority = pt.uportalegre.estgd.ei.es.sistemaNotificacoes.domain.Priority.NORMAL THEN 2 " +
-            "  ELSE 1 " +
-            "END DESC, q.createdAt ASC")
-    List<NotificationQueueItem> findNextReadyItems(
-            @Param("statuses") List<DeliveryStatus> statuses,
-            @Param("now") LocalDateTime now,
-            @Param("agingThreshold") LocalDateTime agingThreshold,
-            Pageable pageable
-    );
+    @Query(value =
+            "(SELECT * FROM notification_queue " +
+            " WHERE priority = 'HIGH' AND status IN ('CREATED', 'RETRYING') AND next_attempt_at <= :now " +
+            " ORDER BY created_at ASC, id ASC LIMIT 1) " +
+            "UNION ALL " +
+            "(SELECT * FROM notification_queue " +
+            " WHERE priority = 'NORMAL' AND status IN ('CREATED', 'RETRYING') AND next_attempt_at <= :now " +
+            " ORDER BY created_at ASC, id ASC LIMIT 1) " +
+            "UNION ALL " +
+            "(SELECT * FROM notification_queue " +
+            " WHERE priority = 'LOW' AND status IN ('CREATED', 'RETRYING') AND next_attempt_at <= :now " +
+            " ORDER BY created_at ASC, id ASC LIMIT 1)",
+            nativeQuery = true)
+    List<NotificationQueueItem> findOldestReadyCandidatesByPriority(@Param("now") LocalDateTime now);
 
     @Modifying
     @Transactional

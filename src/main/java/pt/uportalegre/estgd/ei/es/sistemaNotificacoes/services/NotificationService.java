@@ -3,9 +3,6 @@ package pt.uportalegre.estgd.ei.es.sistemaNotificacoes.services;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.dao.NotificationQueueRepository;
@@ -22,8 +19,6 @@ import java.util.*;
 public class NotificationService {
 
     private static final Logger log = LoggerFactory.getLogger(NotificationService.class);
-    private static final int MAX_ITEMS_PER_CYCLE = 25;
-    private static final long RETRY_DELAY_SECONDS = 10L;
 
     @Autowired
     private NotificationRepository notificationRepository;
@@ -47,88 +42,17 @@ public class NotificationService {
         return NotificationDTO.fromEntity(saved);
     }
 
-    public void processQueue() {
-        recoverStaleQueueItems();
-
-        for (int i = 0; i < MAX_ITEMS_PER_CYCLE; i++) {
-            if (!processNextQueueItem()) {
-                break;
-            }
-        }
-    }
-
-    public boolean processNextQueueItem() {
-        LocalDateTime now = LocalDateTime.now();
-        LocalDateTime agingThreshold = now.minusMinutes(5);
-
-        List<NotificationQueueItem> nextItems = notificationQueueRepository.findNextReadyItems(
-                List.of(DeliveryStatus.CREATED, DeliveryStatus.RETRYING),
-                now,
-                agingThreshold,
-                PageRequest.of(0, 1)
-        );
-
-        if (nextItems == null || nextItems.isEmpty()) {
-            return false;
-        }
-
-        processQueueItem(nextItems.getFirst());
-        return true;
-    }
-
-    public void processQueueItem(NotificationQueueItem item) {
-        int claimed = notificationQueueRepository.claimItem(
-                item.getId(),
-                List.of(DeliveryStatus.CREATED, DeliveryStatus.RETRYING),
-                DeliveryStatus.PROCESSING,
-                LocalDateTime.now()
-        );
-        if (claimed == 0) {
-            return;
-        }
-
-        Optional<Notification> optNotification = notificationRepository.findByIdWithAttempts(item.getNotificationId());
-        if (optNotification.isEmpty()) {
-            log.warn("Queue item #{} references missing notification #{}; removing from queue",
-                    item.getId(), item.getNotificationId());
-            notificationQueueRepository.delete(item);
-            return;
+    public Optional<DeliveryStatus> deliverNotification(Integer notificationId) {
+        Optional<Notification> optNotification = notificationRepository.findByIdWithAttempts(notificationId);
+        if (!optNotification.isPresent()) {
+            return Optional.empty();
         }
 
         Notification notification = optNotification.get();
         submitNotification(notification);
         notification.setUpdatedAt(LocalDateTime.now());
         notificationRepository.save(notification);
-
-        if (notification.getStatus() == DeliveryStatus.RETRYING) {
-            item.setStatus(DeliveryStatus.RETRYING);
-            item.setLockedAt(null);
-            item.setNextAttemptAt(LocalDateTime.now().plusSeconds(RETRY_DELAY_SECONDS));
-            notificationQueueRepository.save(item);
-            log.info("Notification #{} re-queued for retry after {}s", notification.getId(), RETRY_DELAY_SECONDS);
-        } else {
-            notificationQueueRepository.delete(item);
-        }
-    }
-
-    public void recoverStaleQueueItems() {
-        LocalDateTime staleThreshold = LocalDateTime.now().minusMinutes(5);
-        int recovered = notificationQueueRepository.recoverStaleLocked(
-                DeliveryStatus.PROCESSING,
-                DeliveryStatus.RETRYING,
-                staleThreshold
-        );
-        if (recovered > 0) {
-            log.warn("Recovered {} stale queue item(s) back to RETRYING", recovered);
-        }
-    }
-
-    @EventListener(ApplicationReadyEvent.class)
-    public void onStartup() {
-        int recovered = notificationQueueRepository.recoverAllLocked(DeliveryStatus.PROCESSING, DeliveryStatus.RETRYING);
-        if (recovered > 0) {
-            log.info("Startup recovery: reset {} interrupted queue item(s) to RETRYING", recovered);
-        }
+        return Optional.of(notification.getStatus());
     }
 
     private void submitNotification(Notification notification) {
@@ -185,9 +109,11 @@ public class NotificationService {
             }
 
             if (!messageIds.isEmpty()) {
-                for (String messageId : channel.checkDeliveryStatus(messageIds)) {
-                    List<String> failedRecipients = channel.getFailedRecipients(messageId);
-                    handleDeliveryFailure(messageId, "Bounce: Delivery failure", failedRecipients);
+                Map<String, List<String>> bouncedByMessageId = channel.checkDeliveryStatus(messageIds);
+                if (bouncedByMessageId != null) {
+                    for (Map.Entry<String, List<String>> entry : bouncedByMessageId.entrySet()) {
+                        handleDeliveryFailure(entry.getKey(), "Bounce: Delivery failure", entry.getValue());
+                    }
                 }
             }
         }

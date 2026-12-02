@@ -15,9 +15,7 @@ import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.dto.RecipientDTO;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.services.NotificationService;
 
 import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Optional;
+import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -43,7 +41,7 @@ public class NotificationServiceTest {
     private NotificationService notificationService;
 
     private Notification createNotificationTest(int id) {
-        List<RecipientDTO> recipients = new ArrayList<>();
+        List<RecipientDTO> recipients = new ArrayList<RecipientDTO>();
         recipients.add(new RecipientDTO("student@test.pt", "TO"));
 
         Notification notification = new Notification("Test Subject", "Test Content", ChannelType.EMAIL, recipients);
@@ -54,140 +52,107 @@ public class NotificationServiceTest {
         return notification;
     }
 
-    private NotificationQueueItem createQueueItem(int queueId, Notification notification) {
-        NotificationQueueItem item = new NotificationQueueItem(notification.getId(), notification.getPriority());
-        item.setId(queueId);
-        return item;
-    }
-
-    private void stubSingleReadyQueueItem(Notification notification, NotificationQueueItem item) {
-        when(notificationQueueRepository.findNextReadyItems(
-                eq(List.of(DeliveryStatus.CREATED, DeliveryStatus.RETRYING)), any(), any(), any()))
-                .thenReturn(List.of(item));
-        when(notificationQueueRepository.claimItem(
-                eq(item.getId()),
-                eq(List.of(DeliveryStatus.CREATED, DeliveryStatus.RETRYING)),
-                eq(DeliveryStatus.PROCESSING),
-                any()))
-                .thenReturn(1);
+    private void stubFailingEmailDelivery(Notification notification, String errorMessage) {
         when(notificationRepository.findByIdWithAttempts(notification.getId()))
                 .thenReturn(Optional.of(notification));
+        when(deliveryChannelFactory.getDeliveryChannel(ChannelType.EMAIL)).thenReturn(emailChannel);
+        doThrow(new RuntimeException(errorMessage)).when(emailChannel).send(notification);
+    }
+
+    private void stubBounceDetection(Notification notification, String trackingId, List<String> failedRecipients) {
+        notification.setStatus(DeliveryStatus.SENT);
+        notification.setAttempts(1);
+        notification.setSentAt(LocalDateTime.now());
+        notification.getPayload().put("messageId", trackingId);
+
+        when(notificationRepository.findSentNotificationsSince(eq(DeliveryStatus.SENT), any(LocalDateTime.class)))
+                .thenReturn(Collections.singletonList(notification));
+        when(deliveryChannelFactory.getDeliveryChannels()).thenReturn(Collections.singletonList(emailChannel));
+        when(emailChannel.supports(notification.getChannelType())).thenReturn(true);
+        when(emailChannel.checkDeliveryStatus(Collections.singletonList(trackingId)))
+                .thenReturn(Collections.singletonMap(trackingId, failedRecipients));
+        when(notificationRepository.findByMessageId(trackingId)).thenReturn(Optional.of(notification));
     }
 
     @Test
-    void shouldSendNotificationSuccessfullyAndRemoveFromQueue() {
+    void shouldDeliverNotificationSuccessfully() {
         Notification notification = createNotificationTest(1);
-        NotificationQueueItem item = createQueueItem(100, notification);
-        stubSingleReadyQueueItem(notification, item);
+        when(notificationRepository.findByIdWithAttempts(1)).thenReturn(Optional.of(notification));
         when(deliveryChannelFactory.getDeliveryChannel(ChannelType.EMAIL)).thenReturn(emailChannel);
         doNothing().when(emailChannel).send(notification);
 
-        notificationService.processNextQueueItem();
+        Optional<DeliveryStatus> result = notificationService.deliverNotification(1);
 
+        assertEquals(Optional.of(DeliveryStatus.SENT), result);
         assertEquals(DeliveryStatus.SENT, notification.getStatus());
         assertNotNull(notification.getSentAt());
         assertNull(notification.getFailureReason());
         assertEquals(1, notification.getAttempts());
         assertEquals(1, notification.getAttemptsHistory().size());
-        assertEquals(DeliveryStatus.SENT, notification.getAttemptsHistory().getFirst().getStatus());
-
+        assertEquals(DeliveryStatus.SENT, notification.getAttemptsHistory().get(0).getStatus());
         verify(emailChannel).send(notification);
         verify(notificationRepository).save(notification);
-        verify(notificationQueueRepository).delete(item);
     }
 
     @Test
     void shouldRetryAndSucceedAfterInitialFailure() {
         Notification notification = createNotificationTest(2);
-        NotificationQueueItem item = createQueueItem(101, notification);
-        stubSingleReadyQueueItem(notification, item);
+        when(notificationRepository.findByIdWithAttempts(2)).thenReturn(Optional.of(notification));
         when(deliveryChannelFactory.getDeliveryChannel(ChannelType.EMAIL)).thenReturn(emailChannel);
 
         doThrow(new RuntimeException("Network failure"))
                 .doNothing()
                 .when(emailChannel).send(notification);
 
-        notificationService.processNextQueueItem();
-
-        assertEquals(DeliveryStatus.RETRYING, notification.getStatus());
+        Optional<DeliveryStatus> firstAttempt = notificationService.deliverNotification(2);
+        assertEquals(Optional.of(DeliveryStatus.RETRYING), firstAttempt);
         assertEquals(1, notification.getAttempts());
         assertEquals("Network failure", notification.getFailureReason());
         assertNull(notification.getSentAt());
-        assertEquals(DeliveryStatus.RETRYING, item.getStatus());
-        assertNull(item.getLockedAt());
-        verify(notificationQueueRepository).save(item);
 
-        notificationService.processNextQueueItem();
-
-        assertEquals(DeliveryStatus.SENT, notification.getStatus());
+        Optional<DeliveryStatus> secondAttempt = notificationService.deliverNotification(2);
+        assertEquals(Optional.of(DeliveryStatus.SENT), secondAttempt);
         assertEquals(2, notification.getAttempts());
         assertNull(notification.getFailureReason());
         assertNotNull(notification.getSentAt());
         assertEquals(2, notification.getAttemptsHistory().size());
-        assertEquals(DeliveryStatus.SENT, notification.getAttemptsHistory().getLast().getStatus());
-        verify(notificationQueueRepository).delete(item);
+        assertEquals(DeliveryStatus.SENT, notification.getAttemptsHistory().get(1).getStatus());
     }
 
     @Test
     void shouldKeepStatusAsRetryingAfterConsecutiveFailures() {
         Notification notification = createNotificationTest(3);
-        NotificationQueueItem item = createQueueItem(102, notification);
-        stubSingleReadyQueueItem(notification, item);
-        when(deliveryChannelFactory.getDeliveryChannel(ChannelType.EMAIL)).thenReturn(emailChannel);
+        stubFailingEmailDelivery(notification, "Connection error");
 
-        doThrow(new RuntimeException("Connection error")).when(emailChannel).send(notification);
-
-        notificationService.processNextQueueItem();
-        assertEquals(DeliveryStatus.RETRYING, notification.getStatus());
+        assertEquals(Optional.of(DeliveryStatus.RETRYING), notificationService.deliverNotification(3));
         assertEquals(1, notification.getAttempts());
 
-        notificationService.processNextQueueItem();
-        assertEquals(DeliveryStatus.RETRYING, notification.getStatus());
+        assertEquals(Optional.of(DeliveryStatus.RETRYING), notificationService.deliverNotification(3));
         assertEquals(2, notification.getAttempts());
         assertEquals(2, notification.getAttemptsHistory().size());
-        verify(notificationQueueRepository, times(2)).save(item);
-        verify(notificationQueueRepository, never()).delete(item);
     }
 
     @Test
-    void shouldMarkAsFailedWhenMaxAttemptsReachedAndDeleteFromQueue() {
+    void shouldMarkAsFailedWhenMaxAttemptsReached() {
         Notification notification = createNotificationTest(4);
-        notification.setMaxAttempts(3);
-        NotificationQueueItem item = createQueueItem(103, notification);
-        stubSingleReadyQueueItem(notification, item);
-        when(deliveryChannelFactory.getDeliveryChannel(ChannelType.EMAIL)).thenReturn(emailChannel);
+        stubFailingEmailDelivery(notification, "Connection error");
 
-        doThrow(new RuntimeException("Connection error")).when(emailChannel).send(notification);
+        notificationService.deliverNotification(4);
+        notificationService.deliverNotification(4);
+        Optional<DeliveryStatus> thirdAttempt = notificationService.deliverNotification(4);
 
-        notificationService.processNextQueueItem();
-        notificationService.processNextQueueItem();
-        notificationService.processNextQueueItem();
-
+        assertEquals(Optional.of(DeliveryStatus.FAILED), thirdAttempt);
         assertEquals(DeliveryStatus.FAILED, notification.getStatus());
         assertEquals(3, notification.getAttempts());
         assertEquals("Connection error", notification.getFailureReason());
         assertEquals(3, notification.getAttemptsHistory().size());
-        assertEquals(DeliveryStatus.FAILED, notification.getAttemptsHistory().getLast().getStatus());
-        verify(notificationQueueRepository, times(2)).save(item);
-        verify(notificationQueueRepository).delete(item);
+        assertEquals(DeliveryStatus.FAILED, notification.getAttemptsHistory().get(2).getStatus());
     }
 
     @Test
     void shouldMarkNotificationAsFailedWhenBounceIsDetected() {
         Notification notification = createNotificationTest(5);
-        notification.setStatus(DeliveryStatus.SENT);
-        notification.setAttempts(1);
-        notification.setSentAt(LocalDateTime.now());
-
-        String trackingId = "<bounce-12345@domain.pt>";
-        notification.getPayload().put("messageId", trackingId);
-
-        when(notificationRepository.findSentNotificationsSince(eq(DeliveryStatus.SENT), any(LocalDateTime.class)))
-                .thenReturn(List.of(notification));
-        when(deliveryChannelFactory.getDeliveryChannels()).thenReturn(List.of(emailChannel));
-        when(emailChannel.supports(notification.getChannelType())).thenReturn(true);
-        when(emailChannel.checkDeliveryStatus(List.of(trackingId))).thenReturn(List.of(trackingId));
-        when(notificationRepository.findByMessageId(trackingId)).thenReturn(Optional.of(notification));
+        stubBounceDetection(notification, "<bounce-12345@domain.pt>", Collections.<String>emptyList());
 
         notificationService.checkDeliveryStatus();
 
@@ -195,100 +160,22 @@ public class NotificationServiceTest {
         assertEquals("Bounce: Delivery failure", notification.getFailureReason());
         assertEquals(1, notification.getAttempts());
         assertEquals(1, notification.getAttemptsHistory().size());
-        assertEquals(DeliveryStatus.FAILED, notification.getAttemptsHistory().getLast().getStatus());
+        assertEquals(DeliveryStatus.FAILED, notification.getAttemptsHistory().get(0).getStatus());
         verify(notificationRepository).save(notification);
     }
 
     @Test
     void shouldSaveFailedRecipientsWhenBounceIncludesXFailedRecipients() {
         Notification notification = createNotificationTest(6);
-        notification.setStatus(DeliveryStatus.SENT);
-        notification.setAttempts(1);
-        notification.setSentAt(LocalDateTime.now());
-
-        String trackingId = "<bounce-999@domain.pt>";
-        notification.getPayload().put("messageId", trackingId);
-
-        when(notificationRepository.findSentNotificationsSince(eq(DeliveryStatus.SENT), any(LocalDateTime.class)))
-                .thenReturn(List.of(notification));
-        when(deliveryChannelFactory.getDeliveryChannels()).thenReturn(List.of(emailChannel));
-        when(emailChannel.supports(notification.getChannelType())).thenReturn(true);
-        when(emailChannel.checkDeliveryStatus(List.of(trackingId))).thenReturn(List.of(trackingId));
-        when(emailChannel.getFailedRecipients(trackingId)).thenReturn(List.of("bananas@uportalegre.pt"));
-        when(notificationRepository.findByMessageId(trackingId)).thenReturn(Optional.of(notification));
+        List<String> failedRecipients = Collections.singletonList("bananas@uportalegre.pt");
+        stubBounceDetection(notification, "<bounce-999@domain.pt>", failedRecipients);
 
         notificationService.checkDeliveryStatus();
 
         assertEquals(DeliveryStatus.FAILED, notification.getStatus());
         assertEquals("Bounce: Delivery failure (Failed recipients: bananas@uportalegre.pt)", notification.getFailureReason());
-        assertEquals(List.of("bananas@uportalegre.pt"), notification.getPayload().get("failedRecipients"));
+        assertEquals(failedRecipients, notification.getPayload().get("failedRecipients"));
         verify(notificationRepository).save(notification);
-    }
-
-    @Test
-    void shouldSkipQueueItemIfAlreadyClaimedByAnotherWorker() {
-        Notification notification = createNotificationTest(20);
-        NotificationQueueItem item = createQueueItem(200, notification);
-
-        when(notificationQueueRepository.findNextReadyItems(
-                eq(List.of(DeliveryStatus.CREATED, DeliveryStatus.RETRYING)), any(), any(), any()))
-                .thenReturn(List.of(item));
-        when(notificationQueueRepository.claimItem(
-                eq(200),
-                eq(List.of(DeliveryStatus.CREATED, DeliveryStatus.RETRYING)),
-                eq(DeliveryStatus.PROCESSING),
-                any()))
-                .thenReturn(0);
-
-        notificationService.processNextQueueItem();
-
-        verify(emailChannel, never()).send(any());
-        verify(notificationRepository, never()).findByIdWithAttempts(any());
-    }
-
-    @Test
-    void shouldRequeryHighestPriorityItemBetweenEachSendInCycle() {
-        Notification low = createNotificationTest(30);
-        low.setPriority(Priority.LOW);
-        NotificationQueueItem lowItem = createQueueItem(300, low);
-
-        Notification high = createNotificationTest(31);
-        high.setPriority(Priority.HIGH);
-        NotificationQueueItem highItem = createQueueItem(301, high);
-
-        when(notificationQueueRepository.findNextReadyItems(
-                eq(List.of(DeliveryStatus.CREATED, DeliveryStatus.RETRYING)), any(), any(), eq(org.springframework.data.domain.PageRequest.of(0, 1))))
-                .thenReturn(List.of(lowItem), List.of(highItem), List.of());
-
-        when(notificationQueueRepository.claimItem(eq(300), any(), eq(DeliveryStatus.PROCESSING), any())).thenReturn(1);
-        when(notificationQueueRepository.claimItem(eq(301), any(), eq(DeliveryStatus.PROCESSING), any())).thenReturn(1);
-        when(notificationRepository.findByIdWithAttempts(30)).thenReturn(Optional.of(low));
-        when(notificationRepository.findByIdWithAttempts(31)).thenReturn(Optional.of(high));
-        when(deliveryChannelFactory.getDeliveryChannel(ChannelType.EMAIL)).thenReturn(emailChannel);
-
-        notificationService.processQueue();
-
-        var inOrder = inOrder(emailChannel);
-        inOrder.verify(emailChannel).send(low);
-        inOrder.verify(emailChannel).send(high);
-    }
-
-    @Test
-    void shouldRecoverLockedQueueItemsOnStartup() {
-        notificationService.onStartup();
-
-        verify(notificationQueueRepository).recoverAllLocked(DeliveryStatus.PROCESSING, DeliveryStatus.RETRYING);
-    }
-
-    @Test
-    void shouldRecoverStaleLockedQueueItemsDuringRuntime() {
-        notificationService.recoverStaleQueueItems();
-
-        verify(notificationQueueRepository).recoverStaleLocked(
-                eq(DeliveryStatus.PROCESSING),
-                eq(DeliveryStatus.RETRYING),
-                any(LocalDateTime.class)
-        );
     }
 
     @Test
@@ -305,7 +192,7 @@ public class NotificationServiceTest {
                 "Test Content",
                 ChannelType.EMAIL,
                 Priority.HIGH,
-                List.of(new RecipientDTO("student@test.pt", "TO"))
+                Collections.singletonList(new RecipientDTO("student@test.pt", "TO"))
         );
         NotificationDTO result = notificationService.processNotification(dto);
 
@@ -317,5 +204,17 @@ public class NotificationServiceTest {
                         && q.getPriority() == Priority.HIGH
                         && q.getStatus() == DeliveryStatus.CREATED
         ));
+    }
+
+    @Test
+    void shouldReturnAllNotificationsOrderedInFindAll() {
+        Notification notification = createNotificationTest(10);
+        when(notificationRepository.findAllOrderedByCreatedAtDesc()).thenReturn(Collections.singletonList(notification));
+
+        List<NotificationDTO> result = notificationService.findAll();
+
+        assertEquals(1, result.size());
+        assertEquals(10, result.get(0).id());
+        assertEquals("Test Subject", result.get(0).subject());
     }
 }

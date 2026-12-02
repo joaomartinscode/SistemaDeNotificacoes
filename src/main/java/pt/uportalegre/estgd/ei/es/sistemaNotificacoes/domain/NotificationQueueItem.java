@@ -5,7 +5,15 @@ import jakarta.persistence.*;
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "notification_queue")
+@Table(
+        name = "notification_queue",
+        indexes = {
+                @Index(
+                        name = "idx_queue_scheduling",
+                        columnList = "priority, created_at, id, status, next_attempt_at"
+                )
+        }
+)
 public class NotificationQueueItem {
 
     @Id
