@@ -27,10 +27,6 @@ public class EmailBounceDetector {
     @Value("${spring.mail.password}")
     private String password;
 
-    public List<String> findBouncedIds(List<String> messageIds) {
-        return new ArrayList<>(findBouncedDetails(messageIds).keySet());
-    }
-
     public Map<String, List<String>> findBouncedDetails(List<String> messageIds) {
         Map<String, List<String>> bouncedMap = new LinkedHashMap<>();
         if (messageIds == null || messageIds.isEmpty()) {
@@ -45,8 +41,8 @@ public class EmailBounceDetector {
 
             Properties props = new Properties();
             props.put("mail.store.protocol", "imaps");
-            props.put("mail.imaps.connectiontimeout", "5000");
-            props.put("mail.imaps.timeout", "5000");
+            props.put("mail.imaps.connectiontimeout", "10000");
+            props.put("mail.imaps.timeout", "15000");
 
             Session session = Session.getInstance(props);
             store = session.getStore("imaps");
