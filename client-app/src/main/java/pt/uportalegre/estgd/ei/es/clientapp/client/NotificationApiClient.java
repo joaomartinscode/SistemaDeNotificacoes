@@ -3,8 +3,10 @@ package pt.uportalegre.estgd.ei.es.clientapp.client;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -19,29 +21,27 @@ import pt.uportalegre.estgd.ei.es.clientapp.dto.NotificationStatusDTO;
 import java.time.Duration;
 import java.util.List;
 import java.util.NoSuchElementException;
-import java.util.function.Supplier;
+import java.util.function.Function;
 
 @Component
 public class NotificationApiClient {
-
-    public static final String CLIENT_APP_HEADER = "X-Client-App";
 
     private static final Logger log = LoggerFactory.getLogger(NotificationApiClient.class);
 
     @Value("${notification.api.base-url:http://localhost:8080}")
     private String baseUrl = "http://localhost:8080";
 
-    @Value("${client.app.id:portal-academico}")
-    private String clientAppId = "portal-academico";
-
+    private final OAuth2TokenClient tokenClient;
     private RestClient restClient;
 
-    public NotificationApiClient() {
+    @Autowired
+    public NotificationApiClient(OAuth2TokenClient tokenClient) {
+        this.tokenClient = tokenClient;
     }
 
-    public NotificationApiClient(RestClient restClient, String clientAppId) {
+    public NotificationApiClient(RestClient restClient, OAuth2TokenClient tokenClient) {
         this.restClient = restClient;
-        this.clientAppId = clientAppId;
+        this.tokenClient = tokenClient;
     }
 
     @PostConstruct
@@ -58,9 +58,9 @@ public class NotificationApiClient {
     }
 
     public NotificationDTO createNotification(NotificationDTO request) {
-        return execute(() -> restClient.post()
+        return execute(token -> restClient.post()
                 .uri("/api/v1/notifications")
-                .header(CLIENT_APP_HEADER, clientAppId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(request)
                 .retrieve()
@@ -68,33 +68,52 @@ public class NotificationApiClient {
     }
 
     public NotificationStatusDTO getStatus(Integer id) {
-        return execute(() -> restClient.get()
+        return execute(token -> restClient.get()
                 .uri("/api/v1/notifications/{id}/status", id)
-                .header(CLIENT_APP_HEADER, clientAppId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .retrieve()
                 .body(NotificationStatusDTO.class), id);
     }
 
     public NotificationDTO getResult(Integer id) {
-        return execute(() -> restClient.get()
+        return execute(token -> restClient.get()
                 .uri("/api/v1/notifications/{id}", id)
-                .header(CLIENT_APP_HEADER, clientAppId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .retrieve()
                 .body(NotificationDTO.class), id);
     }
 
-    public List<NotificationDTO> listMyNotifications() {
-        List<NotificationDTO> result = execute(() -> restClient.get()
-                .uri("/api/v1/notifications?onlyMine=true")
-                .header(CLIENT_APP_HEADER, clientAppId)
+    public List<NotificationDTO> listNotifications(boolean onlyMine) {
+        List<NotificationDTO> result = execute(token -> restClient.get()
+                .uri(uriBuilder -> uriBuilder
+                        .path("/api/v1/notifications")
+                        .queryParam("onlyMine", onlyMine)
+                        .build())
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .retrieve()
                 .body(new ParameterizedTypeReference<>() {}), null);
         return result != null ? result : List.of();
     }
 
-    private <T> T execute(Supplier<T> call, Integer lookupId) {
+    private <T> T execute(Function<String, T> call, Integer lookupId) {
+        return executeWithRetry(call, lookupId, true);
+    }
+
+    private <T> T executeWithRetry(Function<String, T> call, Integer lookupId, boolean allowRefreshOn401) {
+        String token = tokenClient.getAccessToken();
         try {
-            return call.get();
+            return call.apply(token);
+        } catch (HttpClientErrorException.Unauthorized e) {
+            if (allowRefreshOn401) {
+                log.warn("API returned 401 Unauthorized; refreshing token and retrying once.");
+                tokenClient.invalidateToken();
+                return executeWithRetry(call, lookupId, false);
+            }
+            log.warn("API rejected authentication (401): {}", e.getResponseBodyAsString());
+            throw e;
+        } catch (HttpClientErrorException.Forbidden e) {
+            log.warn("API denied access (403): {}", e.getResponseBodyAsString());
+            throw e;
         } catch (HttpClientErrorException e) {
             if (lookupId != null && e.getStatusCode() == HttpStatus.NOT_FOUND) {
                 throw new NoSuchElementException("Notification not found with ID: " + lookupId);
@@ -103,7 +122,7 @@ public class NotificationApiClient {
             throw new IllegalArgumentException("API error (" + e.getStatusCode().value() + "): " + e.getResponseBodyAsString(), e);
         } catch (HttpServerErrorException e) {
             log.error("Notification API server error ({}): {}", e.getStatusCode(), e.getResponseBodyAsString());
-            throw new IllegalStateException("Notification Service error (" + e.getStatusCode().value() + "). Check server logs for details.", e);
+            throw new IllegalStateException("Notification Service error (" + e.getStatusCode().value() + ").", e);
         } catch (RestClientException e) {
             log.error("Could not reach Notification Service API: {}", e.getMessage());
             throw new IllegalStateException("Could not connect to Notification Service.", e);

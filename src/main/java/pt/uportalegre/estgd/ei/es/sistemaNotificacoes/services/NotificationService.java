@@ -3,8 +3,10 @@ package pt.uportalegre.estgd.ei.es.sistemaNotificacoes.services;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.dao.NotificationQueueRepository;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.dao.NotificationRepository;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.delivery.DeliveryChannel;
@@ -12,6 +14,7 @@ import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.delivery.DeliveryFailure;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.delivery.factory.DeliveryChannelFactory;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.domain.*;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.dto.NotificationDTO;
+import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.security.ClientIdentityProvider;
 
 import java.time.LocalDateTime;
 import java.util.*;
@@ -29,6 +32,52 @@ public class NotificationService {
 
     @Autowired
     private DeliveryChannelFactory deliveryChannelFactory;
+
+    @Autowired(required = false)
+    private ClientIdentityProvider clientIdentityProvider;
+
+    @Transactional
+    public NotificationDTO processApiNotification(NotificationDTO dto) {
+        if (dto == null) {
+            throw new IllegalArgumentException("Notification request cannot be null.");
+        }
+        String authenticatedApp = requireAuthorizedApp("notifications:create");
+        return processNotification(dto.withSourceApplication(authenticatedApp));
+    }
+
+    @Transactional(readOnly = true)
+    public NotificationDTO findByIdForApi(Integer id) {
+        requireAuthorizedApp("notifications:read");
+        return findById(id);
+    }
+
+    @Transactional(readOnly = true)
+    public List<NotificationDTO> listForApi(String application, boolean onlyMine) {
+        String authenticatedApp = requireAuthorizedApp("notifications:read");
+        if (application != null && !application.isBlank()) {
+            return findBySourceApplication(application.trim());
+        }
+        if (onlyMine) {
+            return findBySourceApplication(authenticatedApp);
+        }
+        return findAll();
+    }
+
+    private String requireAuthorizedApp(String permission) {
+        String appName = clientIdentityProvider != null
+                ? clientIdentityProvider.getCurrentApplicationName().orElse(null)
+                : null;
+        if (appName == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication required.");
+        }
+        if (!clientIdentityProvider.hasPermission(permission)) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Application '" + appName + "' is not authorized to perform this operation."
+            );
+        }
+        return appName;
+    }
 
     @Transactional
     public NotificationDTO processNotification(NotificationDTO dto) {

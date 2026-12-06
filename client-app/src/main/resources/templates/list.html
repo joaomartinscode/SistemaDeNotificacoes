@@ -18,20 +18,32 @@
 </nav>
 
 <main class="container pb-5">
+    <div th:if="${success}" class="alert alert-success" th:text="${success}">Success message</div>
     <div th:if="${error}" class="alert alert-danger" th:text="${error}">Error message</div>
 
     <div class="row g-4">
-        <div class="col-lg-6">
+        <div class="col-lg-7">
             <div class="card h-100">
-                <div class="card-header d-flex justify-content-between align-items-center">
+                <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
                     <h5 class="mb-0">Notification History</h5>
-                    <a class="btn btn-outline-secondary btn-sm" th:href="@{/notifications}">Refresh</a>
+                    <div class="d-flex align-items-center gap-2">
+                        <div class="btn-group btn-group-sm" role="group" aria-label="Filter notifications">
+                            <a class="btn"
+                               th:classappend="${!onlyMine ? 'btn-primary' : 'btn-outline-secondary'}"
+                               th:href="@{/notifications(onlyMine=false)}">All</a>
+                            <a class="btn"
+                               th:classappend="${onlyMine ? 'btn-primary' : 'btn-outline-secondary'}"
+                               th:href="@{/notifications(onlyMine=true)}">Only Mine</a>
+                        </div>
+                        <a class="btn btn-outline-secondary btn-sm" th:href="@{/notifications(onlyMine=${onlyMine})}">Refresh</a>
+                    </div>
                 </div>
                 <div class="table-responsive">
                     <table class="table table-hover align-middle mb-0">
                         <thead class="table-light">
                         <tr>
                             <th>ID</th>
+                            <th>Source</th>
                             <th>Subject</th>
                             <th>Channel</th>
                             <th>Status</th>
@@ -42,6 +54,7 @@
                         <tbody>
                         <tr th:each="n : ${notifications}">
                             <td class="fw-semibold" th:text="${'#' + n.id}">#1</td>
+                            <td><code th:text="${n.sourceApplication}">portal-academico</code></td>
                             <td th:text="${n.subject != null and !n.subject.isBlank() ? n.subject : '(No subject)'}">Subject</td>
                             <td><span class="badge text-bg-secondary" th:text="${n.channelType}">EMAIL</span></td>
                             <td>
@@ -60,7 +73,11 @@
                             </td>
                         </tr>
                         <tr th:if="${notifications == null or notifications.isEmpty()}">
-                            <td colspan="6" class="text-center text-muted py-4">No notifications sent yet.</td>
+                            <td colspan="7" class="text-center py-4"
+                                th:classappend="${forbiddenError != null ? 'text-warning-emphasis fw-medium' : 'text-muted'}"
+                                th:text="${forbiddenError != null ? forbiddenError : 'No notifications found.'}">
+                                No notifications found.
+                            </td>
                         </tr>
                         </tbody>
                     </table>
@@ -68,7 +85,7 @@
             </div>
         </div>
 
-        <div class="col-lg-6">
+        <div class="col-lg-5">
             <div class="card h-100">
                 <div class="card-header d-flex justify-content-between align-items-center">
                     <h5 class="mb-0">Received Webhooks</h5>

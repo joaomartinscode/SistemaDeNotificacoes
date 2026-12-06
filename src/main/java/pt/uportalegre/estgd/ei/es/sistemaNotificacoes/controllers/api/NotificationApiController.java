@@ -4,6 +4,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
@@ -11,6 +12,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.validation.BindingResult;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.annotation.*;
@@ -23,10 +25,9 @@ import java.util.*;
 
 @RestController
 @RequestMapping("/api/v1/notifications")
-@Tag(name = "Notifications API", description = "Versioned integration contract for external client applications")
+@Tag(name = "Notifications API", description = "OAuth2/JWT-protected REST API for external client applications")
+@SecurityRequirement(name = "bearerAuth")
 public class NotificationApiController {
-
-    public static final String CLIENT_APP_HEADER = "X-Client-App";
 
     private static final Logger log = LoggerFactory.getLogger(NotificationApiController.class);
 
@@ -35,23 +36,19 @@ public class NotificationApiController {
 
     @Operation(
             summary = "Submit a new notification",
-            description = "Validates and enqueues a notification for asynchronous delivery. Requires the X-Client-App header."
+            description = "Validates and enqueues a notification for asynchronous delivery. Requires permission 'notifications:create'."
     )
     @ApiResponses({
-            @ApiResponse(responseCode = "202", description = "Notification accepted and enqueued for processing"),
-            @ApiResponse(responseCode = "400", description = "Missing X-Client-App header or invalid notification payload")
+            @ApiResponse(responseCode = "202", description = "Notification accepted and enqueued"),
+            @ApiResponse(responseCode = "400", description = "Invalid notification payload"),
+            @ApiResponse(responseCode = "401", description = "Missing, invalid, or expired Bearer JWT"),
+            @ApiResponse(responseCode = "403", description = "Missing 'notifications:create' permission")
     })
+    @PreAuthorize("hasAuthority('notifications:create')")
     @PostMapping
     public ResponseEntity<?> create(
-            @Parameter(description = "Identifier of the external client application", required = true, example = "portal-academico")
-            @RequestHeader(value = CLIENT_APP_HEADER, required = false) String clientApp,
             @Valid @RequestBody NotificationDTO request,
             BindingResult bindingResult) {
-
-        if (clientApp == null || clientApp.isBlank()) {
-            return ResponseEntity.badRequest()
-                    .body(Map.of("error", "Header " + CLIENT_APP_HEADER + " is required."));
-        }
 
         if (bindingResult.hasErrors()) {
             List<String> details = new ArrayList<>();
@@ -65,8 +62,7 @@ public class NotificationApiController {
         }
 
         try {
-            NotificationDTO toProcess = request.withSourceApplication(clientApp.trim());
-            NotificationDTO created = notificationService.processNotification(toProcess);
+            NotificationDTO created = notificationService.processApiNotification(request);
             log.info("API accepted notification #{} from app={} (channel={}, priority={})",
                     created.id(), created.sourceApplication(), created.channelType(), created.priority());
 
@@ -75,64 +71,60 @@ public class NotificationApiController {
                     .location(URI.create("/api/v1/notifications/" + created.id()))
                     .body(created);
         } catch (IllegalArgumentException e) {
-            log.warn("API rejected notification from app={}: {}", clientApp, e.getMessage());
+            log.warn("API rejected notification: {}", e.getMessage());
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
     }
 
-    @Operation(
-            summary = "Get notification status",
-            description = "Returns the current delivery status and summary metadata of a notification."
-    )
+    @Operation(summary = "Get notification status", description = "Requires permission 'notifications:read'.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Notification status retrieved"),
+            @ApiResponse(responseCode = "401", description = "Missing, invalid, or expired Bearer JWT"),
+            @ApiResponse(responseCode = "403", description = "Missing 'notifications:read' permission"),
             @ApiResponse(responseCode = "404", description = "Notification not found")
     })
+    @PreAuthorize("hasAuthority('notifications:read')")
     @GetMapping("/{id}/status")
     public ResponseEntity<?> getStatus(@PathVariable Integer id) {
         try {
-            NotificationDTO notification = notificationService.findById(id);
+            NotificationDTO notification = notificationService.findByIdForApi(id);
             return ResponseEntity.ok(NotificationStatusDTO.fromNotificationDTO(notification));
         } catch (NoSuchElementException e) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", e.getMessage()));
         }
     }
 
-    @Operation(
-            summary = "Get notification processing result",
-            description = "Returns full notification details including delivery result, failure reason, and attempts history."
-    )
+    @Operation(summary = "Get notification processing result", description = "Requires permission 'notifications:read'.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Notification result retrieved"),
+            @ApiResponse(responseCode = "401", description = "Missing, invalid, or expired Bearer JWT"),
+            @ApiResponse(responseCode = "403", description = "Missing 'notifications:read' permission"),
             @ApiResponse(responseCode = "404", description = "Notification not found")
     })
+    @PreAuthorize("hasAuthority('notifications:read')")
     @GetMapping("/{id}")
     public ResponseEntity<?> getResult(@PathVariable Integer id) {
         try {
-            return ResponseEntity.ok(notificationService.findById(id));
+            return ResponseEntity.ok(notificationService.findByIdForApi(id));
         } catch (NoSuchElementException e) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", e.getMessage()));
         }
     }
 
-    @Operation(
-            summary = "List notifications",
-            description = "Lists notifications ordered by creation date. Optionally filters by application query parameter or X-Client-App header."
-    )
+    @Operation(summary = "List notifications", description = "Requires permission 'notifications:read'.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Notifications retrieved"),
+            @ApiResponse(responseCode = "401", description = "Missing, invalid, or expired Bearer JWT"),
+            @ApiResponse(responseCode = "403", description = "Missing 'notifications:read' permission")
+    })
+    @PreAuthorize("hasAuthority('notifications:read')")
     @GetMapping
     public ResponseEntity<List<NotificationDTO>> list(
             @Parameter(description = "Optional filter by source application identifier")
             @RequestParam(required = false) String application,
-            @Parameter(description = "If true, filters using the X-Client-App header")
-            @RequestParam(defaultValue = "false") boolean onlyMine,
-            @RequestHeader(value = CLIENT_APP_HEADER, required = false) String clientApp) {
+            @Parameter(description = "If true, filters by the authenticated client application")
+            @RequestParam(defaultValue = "false") boolean onlyMine) {
 
-        if (application != null && !application.isBlank()) {
-            return ResponseEntity.ok(notificationService.findBySourceApplication(application.trim()));
-        }
-        if (onlyMine && clientApp != null && !clientApp.isBlank()) {
-            return ResponseEntity.ok(notificationService.findBySourceApplication(clientApp.trim()));
-        }
-        return ResponseEntity.ok(notificationService.findAll());
+        return ResponseEntity.ok(notificationService.listForApi(application, onlyMine));
     }
 }

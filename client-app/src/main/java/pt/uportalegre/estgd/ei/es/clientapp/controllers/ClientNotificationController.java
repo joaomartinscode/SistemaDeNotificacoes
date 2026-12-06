@@ -7,6 +7,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 import pt.uportalegre.estgd.ei.es.clientapp.client.NotificationApiClient;
 import pt.uportalegre.estgd.ei.es.clientapp.client.WebhookInbox;
 import pt.uportalegre.estgd.ei.es.clientapp.dto.NotificationDTO;
@@ -45,8 +47,8 @@ public class ClientNotificationController {
     }
 
     @GetMapping("/notifications")
-    public String list(Model model) {
-        return renderList(model, null);
+    public String list(@RequestParam(defaultValue = "false") boolean onlyMine, Model model) {
+        return renderList(model, onlyMine, null, null);
     }
 
     @GetMapping("/notifications/new")
@@ -66,7 +68,8 @@ public class ClientNotificationController {
             @RequestParam(required = false) String webhookUrl,
             @RequestParam(required = false) String subject,
             @RequestParam String content,
-            Model model) {
+            Model model,
+            RedirectAttributes redirectAttributes) {
 
         try {
             List<RecipientDTO> recipients = new ArrayList<>();
@@ -84,14 +87,16 @@ public class ClientNotificationController {
 
             NotificationDTO request = NotificationDTO.createRequest(subject, content, channelType, priority, recipients);
             NotificationDTO created = notificationApiClient.createNotification(request);
-            log.info("[{}] Notification #{} accepted by Notification Service with status {}",
-                    clientAppId, created.id(), created.status());
+            log.info("[{}] Notification #{} accepted with status {}", clientAppId, created.id(), created.status());
+
+            redirectAttributes.addFlashAttribute("success",
+                    "Notification #" + created.id() + " accepted (202 Accepted, source: " + created.sourceApplication() + ").");
             return "redirect:/notifications/" + created.id();
-        } catch (IllegalArgumentException | IllegalStateException e) {
+        } catch (HttpClientErrorException | IllegalArgumentException | IllegalStateException e) {
             log.warn("[{}] Failed to submit notification: {}", clientAppId, e.getMessage());
             populateClientMetadata(model);
             populateFormModel(model);
-            model.addAttribute("error", e.getMessage());
+            model.addAttribute("error", formatError(e));
             return "form";
         }
     }
@@ -100,11 +105,12 @@ public class ClientNotificationController {
     public String showResult(@PathVariable Integer id, Model model) {
         populateClientMetadata(model);
         try {
-            NotificationDTO notification = notificationApiClient.getResult(id);
-            model.addAttribute("notification", notification);
+            model.addAttribute("notification", notificationApiClient.getResult(id));
             return "detail";
-        } catch (NoSuchElementException | IllegalArgumentException | IllegalStateException e) {
-            return renderList(model, e.getMessage());
+        } catch (HttpClientErrorException.Forbidden e) {
+            return renderList(model, false, null, forbiddenMessage());
+        } catch (HttpClientErrorException | NoSuchElementException | IllegalArgumentException | IllegalStateException e) {
+            return renderList(model, false, formatError(e), null);
         }
     }
 
@@ -115,34 +121,58 @@ public class ClientNotificationController {
             NotificationStatusDTO status = notificationApiClient.getStatus(id);
             model.addAttribute("status", status);
             return "status";
-        } catch (NoSuchElementException | IllegalArgumentException | IllegalStateException e) {
-            return renderList(model, e.getMessage());
+        } catch (HttpClientErrorException.Forbidden e) {
+            return renderList(model, false, null, forbiddenMessage());
+        } catch (HttpClientErrorException | NoSuchElementException | IllegalArgumentException | IllegalStateException e) {
+            return renderList(model, false, formatError(e), null);
         }
     }
 
     @GetMapping("/notifications/lookup")
     public String lookup(@RequestParam Integer id, @RequestParam(defaultValue = "result") String mode) {
-        if ("status".equalsIgnoreCase(mode)) {
-            return "redirect:/notifications/" + id + "/status";
-        }
-        return "redirect:/notifications/" + id;
+        return "status".equalsIgnoreCase(mode)
+                ? "redirect:/notifications/" + id + "/status"
+                : "redirect:/notifications/" + id;
     }
 
-    private String renderList(Model model, String initialError) {
+    private String renderList(Model model, boolean onlyMine, String initialError, String initialForbiddenError) {
         populateClientMetadata(model);
+        model.addAttribute("onlyMine", onlyMine);
         model.addAttribute("receivedWebhooks", webhookInbox.findAll());
         if (initialError != null) {
             model.addAttribute("error", initialError);
         }
+        if (initialForbiddenError != null) {
+            model.addAttribute("forbiddenError", initialForbiddenError);
+        }
         try {
-            model.addAttribute("notifications", notificationApiClient.listMyNotifications());
-        } catch (IllegalStateException e) {
+            model.addAttribute("notifications", notificationApiClient.listNotifications(onlyMine));
+        } catch (HttpClientErrorException.Forbidden e) {
+            model.addAttribute("notifications", List.of());
+            if (initialForbiddenError == null) {
+                model.addAttribute("forbiddenError", forbiddenMessage());
+            }
+        } catch (HttpClientErrorException | IllegalArgumentException | IllegalStateException e) {
             model.addAttribute("notifications", List.of());
             if (initialError == null) {
-                model.addAttribute("error", e.getMessage());
+                model.addAttribute("error", formatError(e));
             }
         }
         return "list";
+    }
+
+    private String forbiddenMessage() {
+        return "403 Forbidden: Application '" + clientAppId + "' does not have permission (notifications:read) to view notifications.";
+    }
+
+    private String formatError(Exception e) {
+        if (e instanceof HttpClientErrorException.Unauthorized) {
+            return "401 Unauthorized: Could not authenticate with Notification Service.";
+        }
+        if (e instanceof HttpClientErrorException.Forbidden) {
+            return "403 Forbidden: Application '" + clientAppId + "' is not authorized for this operation.";
+        }
+        return e.getMessage();
     }
 
     private void addDestinations(List<RecipientDTO> list, String rawDestinations, String type) {
