@@ -40,6 +40,9 @@ public class NotificationQueueItem {
     @Column(name = "locked_at")
     private LocalDateTime lockedAt;
 
+    @Column(name = "retry_count")
+    private Integer retryCount = 0;
+
     public NotificationQueueItem() {
         LocalDateTime now = LocalDateTime.now();
         this.status = DeliveryStatus.CREATED;
@@ -108,5 +111,13 @@ public class NotificationQueueItem {
 
     public void setLockedAt(LocalDateTime lockedAt) {
         this.lockedAt = lockedAt;
+    }
+
+    public int getRetryCount() {
+        return retryCount != null ? retryCount : 0;
+    }
+
+    public void setRetryCount(int retryCount) {
+        this.retryCount = Math.max(0, retryCount);
     }
 }

@@ -16,9 +16,9 @@ import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.services.NotificationServi
 
 import java.time.LocalDateTime;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -55,7 +55,7 @@ public class NotificationQueueServiceTest {
 
     private void stubReadyAndClaimed(NotificationQueueItem item) {
         when(notificationQueueRepository.findOldestReadyCandidatesByPriority(any()))
-                .thenReturn(Collections.singletonList(item));
+                .thenReturn(List.of(item));
         when(notificationQueueRepository.claimItem(
                 eq(item.getId()),
                 eq(Arrays.asList(DeliveryStatus.CREATED, DeliveryStatus.RETRYING)),
@@ -89,9 +89,29 @@ public class NotificationQueueServiceTest {
         assertTrue(processed);
         assertEquals(DeliveryStatus.RETRYING, item.getStatus());
         assertNull(item.getLockedAt());
+        assertEquals(1, item.getRetryCount());
         verify(notificationQueueRepository).save(item);
         verify(notificationQueueRepository, never()).delete(any());
         assertEquals(1, weightedRoundRobinScheduler.getCursor());
+    }
+
+    @Test
+    void shouldApplyExponentialBackoffOnConsecutiveRetries() {
+        NotificationQueueItem item = createQueueItem(105, 5, Priority.HIGH);
+        stubReadyAndClaimed(item);
+        when(notificationService.deliverNotification(5)).thenReturn(Optional.of(DeliveryStatus.RETRYING));
+
+        LocalDateTime beforeFirst = LocalDateTime.now();
+        notificationQueueService.processNextQueueItem();
+        assertEquals(1, item.getRetryCount());
+        assertFalse(item.getNextAttemptAt().isBefore(beforeFirst.plusSeconds(9)));
+        assertTrue(item.getNextAttemptAt().isBefore(beforeFirst.plusSeconds(15)));
+
+        LocalDateTime beforeSecond = LocalDateTime.now();
+        notificationQueueService.processNextQueueItem();
+        assertEquals(2, item.getRetryCount());
+        assertFalse(item.getNextAttemptAt().isBefore(beforeSecond.plusSeconds(19)));
+        assertTrue(item.getNextAttemptAt().isBefore(beforeSecond.plusSeconds(25)));
     }
 
     @Test
@@ -110,7 +130,7 @@ public class NotificationQueueServiceTest {
     void shouldSkipQueueItemIfAlreadyClaimedByAnotherWorkerWithoutAdvancingCursor() {
         NotificationQueueItem item = createQueueItem(200, 20, Priority.NORMAL);
         when(notificationQueueRepository.findOldestReadyCandidatesByPriority(any()))
-                .thenReturn(Collections.singletonList(item));
+                .thenReturn(List.of(item));
         when(notificationQueueRepository.claimItem(
                 eq(200),
                 eq(Arrays.asList(DeliveryStatus.CREATED, DeliveryStatus.RETRYING)),
@@ -146,17 +166,11 @@ public class NotificationQueueServiceTest {
 
         List<NotificationQueueItem> allCandidates = Arrays.asList(highItem, normalItem, lowItem);
 
+        AtomicInteger pollCount = new AtomicInteger(0);
         when(notificationQueueRepository.findOldestReadyCandidatesByPriority(any()))
-                .thenReturn(
-                        allCandidates,
-                        allCandidates,
-                        allCandidates,
-                        allCandidates,
-                        allCandidates,
-                        allCandidates,
-                        allCandidates,
-                        Collections.<NotificationQueueItem>emptyList()
-                );
+                .thenAnswer(invocation -> pollCount.getAndIncrement() < 7
+                        ? allCandidates
+                        : List.of());
 
         when(notificationQueueRepository.claimItem(any(), anyList(), eq(DeliveryStatus.PROCESSING), any())).thenReturn(1);
         when(notificationService.deliverNotification(31)).thenReturn(Optional.of(DeliveryStatus.SENT));

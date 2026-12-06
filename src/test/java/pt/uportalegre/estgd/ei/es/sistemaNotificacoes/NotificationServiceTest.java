@@ -8,6 +8,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.dao.NotificationQueueRepository;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.dao.NotificationRepository;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.delivery.DeliveryChannel;
+import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.delivery.DeliveryFailure;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.delivery.factory.DeliveryChannelFactory;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.domain.*;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.dto.NotificationDTO;
@@ -41,7 +42,7 @@ public class NotificationServiceTest {
     private NotificationService notificationService;
 
     private Notification createNotificationTest(int id) {
-        List<RecipientDTO> recipients = new ArrayList<RecipientDTO>();
+        List<RecipientDTO> recipients = new ArrayList<>();
         recipients.add(new RecipientDTO("student@test.pt", "TO"));
 
         Notification notification = new Notification("Test Subject", "Test Content", ChannelType.EMAIL, recipients);
@@ -66,11 +67,11 @@ public class NotificationServiceTest {
         notification.getPayload().put("messageId", trackingId);
 
         when(notificationRepository.findSentNotificationsSince(eq(DeliveryStatus.SENT), any(LocalDateTime.class)))
-                .thenReturn(Collections.singletonList(notification));
-        when(deliveryChannelFactory.getDeliveryChannels()).thenReturn(Collections.singletonList(emailChannel));
+                .thenReturn(List.of(notification));
+        when(deliveryChannelFactory.getDeliveryChannels()).thenReturn(List.of(emailChannel));
         when(emailChannel.supports(notification.getChannelType())).thenReturn(true);
-        when(emailChannel.checkDeliveryStatus(Collections.singletonList(trackingId)))
-                .thenReturn(Collections.singletonMap(trackingId, failedRecipients));
+        when(emailChannel.checkDeliveryStatus(List.of(trackingId)))
+                .thenReturn(Map.of(trackingId, new DeliveryFailure("Bounce: Delivery failure", failedRecipients)));
         when(notificationRepository.findByMessageId(trackingId)).thenReturn(Optional.of(notification));
     }
 
@@ -152,7 +153,7 @@ public class NotificationServiceTest {
     @Test
     void shouldMarkNotificationAsFailedWhenBounceIsDetected() {
         Notification notification = createNotificationTest(5);
-        stubBounceDetection(notification, "<bounce-12345@domain.pt>", Collections.<String>emptyList());
+        stubBounceDetection(notification, "<bounce-12345@domain.pt>", List.of());
 
         notificationService.checkDeliveryStatus();
 
@@ -167,7 +168,7 @@ public class NotificationServiceTest {
     @Test
     void shouldSaveFailedRecipientsWhenBounceIncludesXFailedRecipients() {
         Notification notification = createNotificationTest(6);
-        List<String> failedRecipients = Collections.singletonList("bananas@uportalegre.pt");
+        List<String> failedRecipients = List.of("bananas@uportalegre.pt");
         stubBounceDetection(notification, "<bounce-999@domain.pt>", failedRecipients);
 
         notificationService.checkDeliveryStatus();
@@ -183,6 +184,7 @@ public class NotificationServiceTest {
         Notification saved = createNotificationTest(99);
         saved.setPriority(Priority.HIGH);
 
+        when(deliveryChannelFactory.getDeliveryChannel(ChannelType.EMAIL)).thenReturn(emailChannel);
         when(notificationRepository.save(any(Notification.class))).thenReturn(saved);
         when(notificationQueueRepository.save(any(NotificationQueueItem.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
@@ -192,7 +194,7 @@ public class NotificationServiceTest {
                 "Test Content",
                 ChannelType.EMAIL,
                 Priority.HIGH,
-                Collections.singletonList(new RecipientDTO("student@test.pt", "TO"))
+                List.of(new RecipientDTO("student@test.pt", "TO"))
         );
         NotificationDTO result = notificationService.processNotification(dto);
 
@@ -209,7 +211,7 @@ public class NotificationServiceTest {
     @Test
     void shouldReturnAllNotificationsOrderedInFindAll() {
         Notification notification = createNotificationTest(10);
-        when(notificationRepository.findAllOrderedByCreatedAtDesc()).thenReturn(Collections.singletonList(notification));
+        when(notificationRepository.findAllOrderedByCreatedAtDesc()).thenReturn(List.of(notification));
 
         List<NotificationDTO> result = notificationService.findAll();
 

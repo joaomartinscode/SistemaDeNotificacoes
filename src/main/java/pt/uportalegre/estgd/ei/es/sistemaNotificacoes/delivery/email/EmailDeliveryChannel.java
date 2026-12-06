@@ -11,12 +11,12 @@ import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Component;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.delivery.DeliveryChannel;
+import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.delivery.DeliveryFailure;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.domain.ChannelType;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.domain.Notification;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.dto.RecipientDTO;
 
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Component
 public class EmailDeliveryChannel implements DeliveryChannel {
@@ -76,13 +76,13 @@ public class EmailDeliveryChannel implements DeliveryChannel {
 
         if (notification.getRecipients() != null) {
             for (RecipientDTO r : notification.getRecipients()) {
-                String type = r.getType();
+                String type = r.type();
                 if ("CC".equalsIgnoreCase(type)) {
-                    cc.add(r.getDestination());
+                    cc.add(r.destination());
                 } else if ("BCC".equalsIgnoreCase(type)) {
-                    bcc.add(r.getDestination());
+                    bcc.add(r.destination());
                 } else {
-                    to.add(r.getDestination());
+                    to.add(r.destination());
                 }
             }
         }
@@ -201,7 +201,7 @@ public class EmailDeliveryChannel implements DeliveryChannel {
                 return false;
             }
             if (lower.contains("421") || lower.contains("450") || lower.contains("451") || lower.contains("454")
-                    || lower.contains("too many") || lower.contains("rate") || lower.contains("throttl")
+                    || lower.contains("too many") || lower.contains("rate") || lower.contains("throttle")
                     || lower.contains("quota") || lower.contains("try again") || lower.contains("temporary")
                     || lower.contains("busy") || lower.contains("timed out") || lower.contains("connection reset")) {
                 return true;
@@ -223,23 +223,19 @@ public class EmailDeliveryChannel implements DeliveryChannel {
 
     private List<Throwable> flattenExceptions(Throwable root) {
         List<Throwable> result = new ArrayList<>();
-        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Map<Throwable, Boolean> visited = new IdentityHashMap<>();
         Deque<Throwable> queue = new ArrayDeque<>();
         if (root != null) {
             queue.add(root);
         }
         while (!queue.isEmpty()) {
             Throwable current = queue.poll();
-            if (current == null || !visited.add(current)) {
+            if (current == null || visited.put(current, Boolean.TRUE) != null) {
                 continue;
             }
             result.add(current);
-            if (current instanceof MailSendException mse && mse.getFailedMessages() != null) {
-                for (Exception failedEx : mse.getFailedMessages().values()) {
-                    if (failedEx != null) {
-                        queue.add(failedEx);
-                    }
-                }
+            if (current instanceof MailSendException mse) {
+                queue.addAll(mse.getFailedMessages().values());
             }
             if (current.getCause() != null) {
                 queue.add(current.getCause());
@@ -281,7 +277,15 @@ public class EmailDeliveryChannel implements DeliveryChannel {
     }
 
     @Override
-    public Map<String, List<String>> checkDeliveryStatus(List<String> messageIds) {
-        return emailBounceDetector.findBouncedDetails(messageIds);
+    public Map<String, DeliveryFailure> checkDeliveryStatus(List<String> messageIds) {
+        Map<String, List<String>> bounced = emailBounceDetector.findBouncedDetails(messageIds);
+        if (bounced == null || bounced.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, DeliveryFailure> failures = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> entry : bounced.entrySet()) {
+            failures.put(entry.getKey(), new DeliveryFailure("Bounce: Delivery failure", entry.getValue()));
+        }
+        return failures;
     }
 }

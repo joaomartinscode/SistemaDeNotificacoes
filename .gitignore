@@ -35,3 +35,15 @@ build/
 ### Secrets ###
 .env
 *.env
+
+### Office Temp Files ###
+~$*
+
+### Enunciados ###
+enunciados/
+src/main/resources/static/enunciados/
+
+
+### OTHERS ###
+
+/docs

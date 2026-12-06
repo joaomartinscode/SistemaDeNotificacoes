@@ -1,12 +1,9 @@
 package pt.uportalegre.estgd.ei.es.sistemaNotificacoes.utils;
 
+import org.jspecify.annotations.NonNull;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Iterator;
-import java.util.List;
-import java.util.ListIterator;
+import java.util.*;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -70,7 +67,7 @@ public class MyList<T> implements List<T> {
     }
 
     @Override
-    public boolean addAll(Collection<? extends T> c) {
+    public boolean addAll(@NonNull Collection<? extends T> c) {
         boolean changed = list.addAll(c);
         if (changed) {
             synchronize();
@@ -79,7 +76,7 @@ public class MyList<T> implements List<T> {
     }
 
     @Override
-    public boolean addAll(int index, Collection<? extends T> c) {
+    public boolean addAll(int index, @NonNull Collection<? extends T> c) {
         boolean changed = list.addAll(index, c);
         if (changed) {
             synchronize();
@@ -104,7 +101,7 @@ public class MyList<T> implements List<T> {
     }
 
     @Override
-    public boolean removeAll(Collection<?> c) {
+    public boolean removeAll(@NonNull Collection<?> c) {
         boolean changed = list.removeAll(c);
         if (changed) {
             synchronize();
@@ -113,7 +110,7 @@ public class MyList<T> implements List<T> {
     }
 
     @Override
-    public boolean retainAll(Collection<?> c) {
+    public boolean retainAll(@NonNull Collection<?> c) {
         boolean changed = list.retainAll(c);
         if (changed) {
             synchronize();
@@ -139,8 +136,8 @@ public class MyList<T> implements List<T> {
     @Override public boolean contains(Object o) { return list.contains(o); }
     @Override public Iterator<T> iterator() { return list.iterator(); }
     @Override public Object[] toArray() { return list.toArray(); }
-    @Override public <T1> T1[] toArray(T1[] a) { return list.toArray(a); }
-    @Override public boolean containsAll(Collection<?> c) { return list.containsAll(c); }
+    @Override public <T1> T1[] toArray(T1 @NonNull [] a) { return list.toArray(a); }
+    @Override public boolean containsAll(@NonNull Collection<?> c) { return new HashSet<>(list).containsAll(c); }
     @Override public T get(int index) { return list.get(index); }
     @Override public int indexOf(Object o) { return list.indexOf(o); }
     @Override public int lastIndexOf(Object o) { return list.lastIndexOf(o); }

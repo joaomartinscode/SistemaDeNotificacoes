@@ -27,11 +27,18 @@ public class NotificationQueueService {
             DeliveryStatus.RETRYING
     );
 
-    private final NotificationQueueRepository notificationQueueRepository;
-    private final WeightedRoundRobinScheduler weightedRoundRobinScheduler;
-    private final NotificationService notificationService;
+    @Autowired
+    private NotificationQueueRepository notificationQueueRepository;
 
     @Autowired
+    private WeightedRoundRobinScheduler weightedRoundRobinScheduler;
+
+    @Autowired
+    private NotificationService notificationService;
+
+    public NotificationQueueService() {
+    }
+
     public NotificationQueueService(
             NotificationQueueRepository notificationQueueRepository,
             WeightedRoundRobinScheduler weightedRoundRobinScheduler,
@@ -87,11 +94,15 @@ public class NotificationQueueService {
         weightedRoundRobinScheduler.advanceCursor(item.getPriority());
 
         if (resultStatus.get() == DeliveryStatus.RETRYING) {
+            int retryNumber = item.getRetryCount();
+            long delaySeconds = RETRY_DELAY_SECONDS * (1L << Math.min(retryNumber, 10));
             item.setStatus(DeliveryStatus.RETRYING);
             item.setLockedAt(null);
-            item.setNextAttemptAt(LocalDateTime.now().plusSeconds(RETRY_DELAY_SECONDS));
+            item.setRetryCount(retryNumber + 1);
+            item.setNextAttemptAt(LocalDateTime.now().plusSeconds(delaySeconds));
             notificationQueueRepository.save(item);
-            log.info("Notification #{} re-queued for retry after {}s", item.getNotificationId(), RETRY_DELAY_SECONDS);
+            log.info("Notification #{} re-queued for retry #{} after {}s",
+                    item.getNotificationId(), item.getRetryCount(), delaySeconds);
         } else {
             notificationQueueRepository.delete(item);
         }

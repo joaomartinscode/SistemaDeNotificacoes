@@ -8,6 +8,7 @@ import org.springframework.transaction.annotation.Transactional;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.dao.NotificationQueueRepository;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.dao.NotificationRepository;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.delivery.DeliveryChannel;
+import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.delivery.DeliveryFailure;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.delivery.factory.DeliveryChannelFactory;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.domain.*;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.dto.NotificationDTO;
@@ -31,20 +32,30 @@ public class NotificationService {
 
     @Transactional
     public NotificationDTO processNotification(NotificationDTO dto) {
+        if (dto == null) {
+            throw new IllegalArgumentException("Notification request cannot be null.");
+        }
+        if (dto.channelType() == null) {
+            throw new IllegalArgumentException("Channel type is required.");
+        }
+
         Notification notification = dto.toEntity();
+        DeliveryChannel channel = deliveryChannelFactory.getDeliveryChannel(notification.getChannelType());
+        channel.validate(notification);
         notification.setStatus(DeliveryStatus.CREATED);
 
         Notification saved = notificationRepository.save(notification);
         NotificationQueueItem queueItem = new NotificationQueueItem(saved.getId(), saved.getPriority());
         notificationQueueRepository.save(queueItem);
 
-        log.info("Notification #{} saved and enqueued (priority={})", saved.getId(), saved.getPriority());
+        log.info("Notification #{} saved and enqueued (app={}, channel={}, priority={})",
+                saved.getId(), saved.getSourceApplication(), saved.getChannelType(), saved.getPriority());
         return NotificationDTO.fromEntity(saved);
     }
 
     public Optional<DeliveryStatus> deliverNotification(Integer notificationId) {
         Optional<Notification> optNotification = notificationRepository.findByIdWithAttempts(notificationId);
-        if (!optNotification.isPresent()) {
+        if (optNotification.isEmpty()) {
             return Optional.empty();
         }
 
@@ -109,37 +120,35 @@ public class NotificationService {
             }
 
             if (!messageIds.isEmpty()) {
-                Map<String, List<String>> bouncedByMessageId = channel.checkDeliveryStatus(messageIds);
-                if (bouncedByMessageId != null) {
-                    for (Map.Entry<String, List<String>> entry : bouncedByMessageId.entrySet()) {
-                        handleDeliveryFailure(entry.getKey(), "Bounce: Delivery failure", entry.getValue());
+                Map<String, DeliveryFailure> failuresByTrackingId = channel.checkDeliveryStatus(messageIds);
+                if (failuresByTrackingId != null) {
+                    for (Map.Entry<String, DeliveryFailure> entry : failuresByTrackingId.entrySet()) {
+                        DeliveryFailure failure = entry.getValue();
+                        if (failure != null) {
+                            handleDeliveryFailure(entry.getKey(), failure.reason(), failure.failedRecipients());
+                        }
                     }
                 }
             }
         }
     }
 
-    @Transactional
-    public void handleDeliveryFailure(String trackingId, String reason) {
-        handleDeliveryFailure(trackingId, reason, List.of());
-    }
-
-    @Transactional
-    public void handleDeliveryFailure(String trackingId, String reason, List<String> failedRecipients) {
+    private void handleDeliveryFailure(String trackingId, String reason, List<String> failedRecipients) {
         Optional<Notification> optNotification = notificationRepository.findByMessageId(trackingId);
 
         if (optNotification.isPresent()) {
             Notification notification = optNotification.get();
 
-            String finalReason = reason;
+            String finalReason = (reason != null && !reason.isBlank()) ? reason : "Delivery failure";
             if (failedRecipients != null && !failedRecipients.isEmpty()) {
                 notification.getPayload().put("failedRecipients", new ArrayList<>(failedRecipients));
-                finalReason = reason + " (Failed recipients: " + String.join(", ", failedRecipients) + ")";
+                finalReason = finalReason + " (Failed recipients: " + String.join(", ", failedRecipients) + ")";
             }
 
             int attemptNumber = Math.max(1, notification.getAttempts());
             notification.setStatus(DeliveryStatus.FAILED);
             notification.setFailureReason(finalReason);
+            notification.setUpdatedAt(LocalDateTime.now());
 
             NotificationAttempt attempt = new NotificationAttempt(
                     notification,
@@ -150,26 +159,31 @@ public class NotificationService {
             notification.getAttemptsHistory().add(attempt);
 
             notificationRepository.save(notification);
-            log.warn("Notification #{} marked as FAILED due to bounce (messageId={}, failedRecipients={})",
+            log.warn("Notification #{} marked as FAILED during delivery status check (trackingId={}, failedRecipients={})",
                     notification.getId(), trackingId, failedRecipients);
         }
     }
 
     @Transactional(readOnly = true)
     public List<NotificationDTO> findAll() {
-        List<NotificationDTO> dtos = new ArrayList<>();
-        for (Notification notification : notificationRepository.findAllOrderedByCreatedAtDesc()) {
-            dtos.add(NotificationDTO.fromEntity(notification));
-        }
-        return dtos;
+        return toDTOList(notificationRepository.findAllOrderedByCreatedAtDesc());
+    }
+
+    @Transactional(readOnly = true)
+    public List<NotificationDTO> findBySourceApplication(String sourceApplication) {
+        return toDTOList(notificationRepository.findBySourceApplicationOrderedByCreatedAtDesc(sourceApplication));
     }
 
     @Transactional(readOnly = true)
     public NotificationDTO findById(Integer id) {
-        Notification notification = notificationRepository.findById(id).orElse(null);
-        if (notification == null) {
-            throw new NoSuchElementException("Notification not found with ID: " + id);
-        }
+        Notification notification = notificationRepository.findByIdWithAttempts(id)
+                .orElseThrow(() -> new NoSuchElementException("Notification not found with ID: " + id));
         return NotificationDTO.fromEntity(notification);
+    }
+
+    private List<NotificationDTO> toDTOList(List<Notification> notifications) {
+        return notifications.stream()
+                .map(NotificationDTO::fromEntity)
+                .toList();
     }
 }

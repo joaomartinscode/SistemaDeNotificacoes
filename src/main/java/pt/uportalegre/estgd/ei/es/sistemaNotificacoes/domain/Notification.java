@@ -19,8 +19,11 @@ public class Notification {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Integer id;
 
+    @Column(name = "source_application", length = 100)
+    private String sourceApplication;
+
     @Enumerated(EnumType.STRING)
-    @Column(nullable = false)
+    @Column(nullable = false, columnDefinition = "varchar(50)")
     private ChannelType channelType;
 
     @Column(nullable = false, columnDefinition = "TEXT")
@@ -67,6 +70,7 @@ public class Notification {
         this.createdAt = LocalDateTime.now();
         this.updatedAt = LocalDateTime.now();
         this.priority = Priority.NORMAL;
+        this.sourceApplication = "SERVER_UI";
     }
 
     public Notification(String subject, String content, ChannelType channelType, List<RecipientDTO> recipients) {
@@ -85,6 +89,16 @@ public class Notification {
 
     public void setId(Integer id) {
         this.id = id;
+    }
+
+    public String getSourceApplication() {
+        return sourceApplication != null && !sourceApplication.isBlank() ? sourceApplication : "SERVER_UI";
+    }
+
+    public void setSourceApplication(String sourceApplication) {
+        this.sourceApplication = (sourceApplication != null && !sourceApplication.isBlank())
+                ? sourceApplication.trim()
+                : "SERVER_UI";
     }
 
     public ChannelType getChannelType() {

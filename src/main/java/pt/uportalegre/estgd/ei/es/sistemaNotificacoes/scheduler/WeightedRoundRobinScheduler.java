@@ -1,8 +1,8 @@
 package pt.uportalegre.estgd.ei.es.sistemaNotificacoes.scheduler;
 
+import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import pt.uportalegre.estgd.ei.es.sistemaNotificacoes.domain.NotificationQueueItem;
@@ -16,22 +16,35 @@ public class WeightedRoundRobinScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(WeightedRoundRobinScheduler.class);
 
-    private final List<Priority> cycle = new ArrayList<Priority>();
+    @Value("${notification.scheduler.wrr.high-weight:4}")
+    private int highWeight = 4;
+
+    @Value("${notification.scheduler.wrr.normal-weight:2}")
+    private int normalWeight = 2;
+
+    @Value("${notification.scheduler.wrr.low-weight:1}")
+    private int lowWeight = 1;
+
+    private final List<Priority> cycle = new ArrayList<>();
     private int cursor = 0;
 
     public WeightedRoundRobinScheduler() {
-        this(4, 2, 1);
     }
 
-    @Autowired
-    public WeightedRoundRobinScheduler(
-            @Value("${notification.scheduler.wrr.high-weight:4}") int highWeight,
-            @Value("${notification.scheduler.wrr.normal-weight:2}") int normalWeight,
-            @Value("${notification.scheduler.wrr.low-weight:1}") int lowWeight) {
+    public WeightedRoundRobinScheduler(int highWeight, int normalWeight, int lowWeight) {
+        this.highWeight = highWeight;
+        this.normalWeight = normalWeight;
+        this.lowWeight = lowWeight;
+        init();
+    }
+
+    @PostConstruct
+    public void init() {
         if (highWeight <= 0 || normalWeight <= 0 || lowWeight <= 0) {
             throw new IllegalArgumentException("All WRR priority weights must be greater than zero");
         }
 
+        cycle.clear();
         addToCycle(Priority.HIGH, highWeight);
         addToCycle(Priority.NORMAL, normalWeight);
         addToCycle(Priority.LOW, lowWeight);

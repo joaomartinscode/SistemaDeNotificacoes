@@ -57,7 +57,7 @@ public class NotificationController {
         log.info("Received notification creation request: channel={}, priority={}", channelType, priority);
         try {
             NotificationRequestDTO requestDto = NotificationRequestDTO.fromRequestParams(channelType, priority, content, allParams);
-            NotificationDTO dto = requestDto.toNotificationDTO();
+            NotificationDTO dto = requestDto.toNotificationDTO().withSourceApplication("SERVER_UI");
             NotificationDTO created = notificationService.processNotification(dto);
             log.info("Notification #{} created with status {}", created.id(), created.status());
             return "redirect:/notifications/" + created.id();

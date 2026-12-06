@@ -32,6 +32,7 @@ public abstract class NotificationRequestDTO {
 
         return switch (channelType) {
             case EMAIL -> new EmailNotificationRequestDTO(channelType, priority, content, params);
+            case WEBHOOK -> new WebhookNotificationRequestDTO(channelType, priority, content, params);
         };
     }
 
