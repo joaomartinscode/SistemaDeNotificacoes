@@ -20,23 +20,6 @@
 <main class="container pb-5">
     <div th:if="${error}" class="alert alert-danger" th:text="${error}">Error message</div>
 
-    <div class="card mb-4">
-        <div class="card-body py-3">
-            <form class="row g-2 align-items-center" th:action="@{/notifications/lookup}" method="get">
-                <div class="col-auto">
-                    <label for="lookupId" class="col-form-label fw-semibold">Search by Notification ID:</label>
-                </div>
-                <div class="col">
-                    <input type="number" class="form-control form-control-sm" id="lookupId" name="id" min="1" placeholder="Enter notification ID" required>
-                </div>
-                <div class="col-auto d-flex gap-2">
-                    <button type="submit" name="mode" value="status" class="btn btn-outline-secondary btn-sm">Check Status</button>
-                    <button type="submit" name="mode" value="result" class="btn btn-primary btn-sm">View Result</button>
-                </div>
-            </form>
-        </div>
-    </div>
-
     <div class="row g-4">
         <div class="col-lg-6">
             <div class="card h-100">
