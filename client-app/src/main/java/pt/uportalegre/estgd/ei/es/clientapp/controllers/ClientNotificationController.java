@@ -128,13 +128,6 @@ public class ClientNotificationController {
         }
     }
 
-    @GetMapping("/notifications/lookup")
-    public String lookup(@RequestParam Integer id, @RequestParam(defaultValue = "result") String mode) {
-        return "status".equalsIgnoreCase(mode)
-                ? "redirect:/notifications/" + id + "/status"
-                : "redirect:/notifications/" + id;
-    }
-
     private String renderList(Model model, boolean onlyMine, String initialError, String initialForbiddenError) {
         populateClientMetadata(model);
         model.addAttribute("onlyMine", onlyMine);

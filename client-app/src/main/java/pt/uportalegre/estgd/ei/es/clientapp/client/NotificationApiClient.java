@@ -29,14 +29,14 @@ public class NotificationApiClient {
     private static final Logger log = LoggerFactory.getLogger(NotificationApiClient.class);
 
     @Value("${notification.api.base-url:http://localhost:8080}")
-    private String baseUrl = "http://localhost:8080";
-
-    private final OAuth2TokenClient tokenClient;
-    private RestClient restClient;
+    private String baseUrl;
 
     @Autowired
-    public NotificationApiClient(OAuth2TokenClient tokenClient) {
-        this.tokenClient = tokenClient;
+    private OAuth2TokenClient tokenClient;
+
+    private RestClient restClient;
+
+    public NotificationApiClient() {
     }
 
     public NotificationApiClient(RestClient restClient, OAuth2TokenClient tokenClient) {
@@ -92,24 +92,32 @@ public class NotificationApiClient {
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .retrieve()
                 .body(new ParameterizedTypeReference<>() {}), null);
-        return result != null ? result : List.of();
+        if (result == null) {
+            return List.of();
+        }
+        return result;
     }
 
     private <T> T execute(Function<String, T> call, Integer lookupId) {
-        return executeWithRetry(call, lookupId, true);
+        try {
+            return invokeCall(call, lookupId);
+        } catch (HttpClientErrorException.Unauthorized firstAttemptError) {
+            log.warn("API returned 401 Unauthorized; refreshing token and retrying once.");
+            tokenClient.invalidateToken();
+            try {
+                return invokeCall(call, lookupId);
+            } catch (HttpClientErrorException.Unauthorized secondAttemptError) {
+                log.warn("API rejected authentication (401): {}", secondAttemptError.getResponseBodyAsString());
+                throw secondAttemptError;
+            }
+        }
     }
 
-    private <T> T executeWithRetry(Function<String, T> call, Integer lookupId, boolean allowRefreshOn401) {
+    private <T> T invokeCall(Function<String, T> call, Integer lookupId) {
         String token = tokenClient.getAccessToken();
         try {
             return call.apply(token);
         } catch (HttpClientErrorException.Unauthorized e) {
-            if (allowRefreshOn401) {
-                log.warn("API returned 401 Unauthorized; refreshing token and retrying once.");
-                tokenClient.invalidateToken();
-                return executeWithRetry(call, lookupId, false);
-            }
-            log.warn("API rejected authentication (401): {}", e.getResponseBodyAsString());
             throw e;
         } catch (HttpClientErrorException.Forbidden e) {
             log.warn("API denied access (403): {}", e.getResponseBodyAsString());

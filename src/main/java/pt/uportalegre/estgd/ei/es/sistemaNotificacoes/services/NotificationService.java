@@ -64,12 +64,14 @@ public class NotificationService {
     }
 
     private String requireAuthorizedApp(String permission) {
-        String appName = clientIdentityProvider != null
-                ? clientIdentityProvider.getCurrentApplicationName().orElse(null)
-                : null;
-        if (appName == null) {
+        if (clientIdentityProvider == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication required.");
         }
+        Optional<String> appOptional = clientIdentityProvider.getCurrentApplicationName();
+        if (appOptional.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication required.");
+        }
+        String appName = appOptional.get();
         if (!clientIdentityProvider.hasPermission(permission)) {
             throw new ResponseStatusException(
                     HttpStatus.FORBIDDEN,
@@ -231,8 +233,10 @@ public class NotificationService {
     }
 
     private List<NotificationDTO> toDTOList(List<Notification> notifications) {
-        return notifications.stream()
-                .map(NotificationDTO::fromEntity)
-                .toList();
+        List<NotificationDTO> dtos = new ArrayList<>();
+        for (Notification notification : notifications) {
+            dtos.add(NotificationDTO.fromEntity(notification));
+        }
+        return dtos;
     }
 }

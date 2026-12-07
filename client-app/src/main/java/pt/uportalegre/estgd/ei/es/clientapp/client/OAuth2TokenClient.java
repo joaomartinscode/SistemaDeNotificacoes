@@ -1,10 +1,8 @@
 package pt.uportalegre.estgd.ei.es.clientapp.client;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -38,14 +36,18 @@ public class OAuth2TokenClient {
     private String clientSecret;
 
     @Value("${auth0.token-refresh-skew-seconds:30}")
-    private long refreshSkewSeconds = 30;
+    private long refreshSkewSeconds;
 
-    private RestClient restClient;
-    private Clock clock = Clock.systemUTC();
-    private volatile CachedToken cachedToken;
+    private final RestClient restClient;
+    private final Clock clock;
+    private CachedToken cachedToken;
 
-    @Autowired
     public OAuth2TokenClient() {
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(Duration.ofSeconds(5));
+        requestFactory.setReadTimeout(Duration.ofSeconds(5));
+        this.restClient = RestClient.builder().requestFactory(requestFactory).build();
+        this.clock = Clock.systemUTC();
     }
 
     public OAuth2TokenClient(
@@ -62,31 +64,19 @@ public class OAuth2TokenClient {
         this.clientId = clientId;
         this.clientSecret = clientSecret;
         this.refreshSkewSeconds = refreshSkewSeconds;
-        this.clock = clock != null ? clock : Clock.systemUTC();
-    }
-
-    @PostConstruct
-    public void init() {
-        if (this.restClient == null) {
-            SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
-            requestFactory.setConnectTimeout(Duration.ofSeconds(5));
-            requestFactory.setReadTimeout(Duration.ofSeconds(5));
-            this.restClient = RestClient.builder().requestFactory(requestFactory).build();
+        if (clock != null) {
+            this.clock = clock;
+        } else {
+            this.clock = Clock.systemUTC();
         }
     }
 
-    public String getAccessToken() {
-        CachedToken current = this.cachedToken;
-        if (isValid(current)) {
-            return current.accessToken();
-        }
-        synchronized (this) {
-            if (isValid(this.cachedToken)) {
-                return this.cachedToken.accessToken();
-            }
-            this.cachedToken = fetchNewToken();
+    public synchronized String getAccessToken() {
+        if (isValid(this.cachedToken)) {
             return this.cachedToken.accessToken();
         }
+        this.cachedToken = fetchNewToken();
+        return this.cachedToken.accessToken();
     }
 
     public synchronized void invalidateToken() {
@@ -94,14 +84,16 @@ public class OAuth2TokenClient {
     }
 
     private boolean isValid(CachedToken token) {
-        return token != null
-                && token.accessToken() != null
-                && !token.accessToken().isBlank()
-                && clock.instant().isBefore(token.expiresAt().minusSeconds(Math.max(0, refreshSkewSeconds)));
+        if (token == null || !hasText(token.accessToken())) {
+            return false;
+        }
+        long skew = Math.max(0, refreshSkewSeconds);
+        Instant refreshThreshold = token.expiresAt().minusSeconds(skew);
+        return clock.instant().isBefore(refreshThreshold);
     }
 
     private CachedToken fetchNewToken() {
-        if (clientId == null || clientId.isBlank() || clientSecret == null || clientSecret.isBlank()) {
+        if (!hasText(clientId) || !hasText(clientSecret)) {
             throw new IllegalStateException("Auth0 client credentials (auth0.client-id / auth0.client-secret) are not configured.");
         }
 
@@ -121,11 +113,14 @@ public class OAuth2TokenClient {
                     .retrieve()
                     .body(TokenResponse.class);
 
-            if (response == null || response.accessToken() == null || response.accessToken().isBlank()) {
+            if (response == null || !hasText(response.accessToken())) {
                 throw new IllegalStateException("Identity provider returned an empty access token.");
             }
 
-            long expiresIn = response.expiresIn() != null && response.expiresIn() > 0 ? response.expiresIn() : 300L;
+            long expiresIn = 300L;
+            if (response.expiresIn() != null && response.expiresIn() > 0) {
+                expiresIn = response.expiresIn();
+            }
             log.info("Acquired OAuth2 access token from {} (expiresIn={}s)", tokenUri, expiresIn);
             return new CachedToken(response.accessToken(), clock.instant().plusSeconds(expiresIn));
         } catch (RestClientException e) {
@@ -135,14 +130,27 @@ public class OAuth2TokenClient {
     }
 
     private String resolveTokenUri() {
-        if (configuredTokenUri != null && !configuredTokenUri.isBlank()) {
+        if (hasText(configuredTokenUri)) {
             return configuredTokenUri.trim();
         }
-        if (auth0Domain == null || auth0Domain.isBlank()) {
+        if (!hasText(auth0Domain)) {
             throw new IllegalStateException("Property 'auth0.domain' is not configured.");
         }
-        String normalized = auth0Domain.trim().replaceFirst("^https?://", "").replaceAll("/+$", "");
+
+        String normalized = auth0Domain.trim();
+        if (normalized.startsWith("https://")) {
+            normalized = normalized.substring("https://".length());
+        } else if (normalized.startsWith("http://")) {
+            normalized = normalized.substring("http://".length());
+        }
+        while (normalized.endsWith("/")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
         return "https://" + normalized + "/oauth/token";
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
     }
 
     private record CachedToken(String accessToken, Instant expiresAt) {

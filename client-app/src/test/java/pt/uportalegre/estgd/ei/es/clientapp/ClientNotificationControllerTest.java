@@ -3,14 +3,17 @@ package pt.uportalegre.estgd.ei.es.clientapp;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.client.HttpClientErrorException;
 import pt.uportalegre.estgd.ei.es.clientapp.client.NotificationApiClient;
 import pt.uportalegre.estgd.ei.es.clientapp.client.WebhookInbox;
 import pt.uportalegre.estgd.ei.es.clientapp.controllers.ClientNotificationController;
+import pt.uportalegre.estgd.ei.es.clientapp.controllers.WebhookReceiverController;
 import pt.uportalegre.estgd.ei.es.clientapp.dto.NotificationDTO;
 import pt.uportalegre.estgd.ei.es.clientapp.dto.NotificationStatusDTO;
 import pt.uportalegre.estgd.ei.es.clientapp.dto.RecipientDTO;
@@ -26,7 +29,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@WebMvcTest(ClientNotificationController.class)
+@WebMvcTest({ClientNotificationController.class, WebhookReceiverController.class})
+@Import(WebhookInbox.class)
 public class ClientNotificationControllerTest {
 
     @Autowired
@@ -34,9 +38,6 @@ public class ClientNotificationControllerTest {
 
     @MockitoBean
     private NotificationApiClient notificationApiClient;
-
-    @MockitoBean
-    private WebhookInbox webhookInbox;
 
     @Test
     void shouldRenderListFormDetailAndStatusTemplates() throws Exception {
@@ -52,7 +53,6 @@ public class ClientNotificationControllerTest {
         );
 
         when(notificationApiClient.listNotifications(false)).thenReturn(List.of(dto));
-        when(webhookInbox.findAll()).thenReturn(List.of());
         when(notificationApiClient.getResult(1)).thenReturn(dto);
         when(notificationApiClient.getStatus(1)).thenReturn(statusDto);
 
@@ -84,7 +84,6 @@ public class ClientNotificationControllerTest {
 
         when(notificationApiClient.listNotifications(false)).thenThrow(forbidden);
         when(notificationApiClient.getResult(10)).thenThrow(forbidden);
-        when(webhookInbox.findAll()).thenReturn(List.of());
 
         mockMvc.perform(get("/notifications"))
                 .andExpect(status().isOk())
@@ -118,5 +117,32 @@ public class ClientNotificationControllerTest {
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("/notifications/42"))
                 .andExpect(flash().attributeExists("success"));
+    }
+
+    @Test
+    void shouldReceiveAndStoreIncomingWebhookNotification() throws Exception {
+        String webhookBody = """
+                {
+                  "notificationId": 55,
+                  "sourceApplication": "portal-academico",
+                  "channelType": "WEBHOOK",
+                  "priority": "HIGH",
+                  "subject": "Room Change",
+                  "content": "Moved to Lab 3"
+                }
+                """;
+
+        mockMvc.perform(post("/webhook/notifications")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(webhookBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("received"))
+                .andExpect(jsonPath("$.notificationId").value(55));
+
+        mockMvc.perform(get("/webhook/notifications"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].notificationId").value(55))
+                .andExpect(jsonPath("$[0].sourceApplication").value("portal-academico"))
+                .andExpect(jsonPath("$[0].subject").value("Room Change"));
     }
 }

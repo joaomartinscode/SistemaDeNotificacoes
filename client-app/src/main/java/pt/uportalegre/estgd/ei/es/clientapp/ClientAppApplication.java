@@ -8,7 +8,6 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
 
 @SpringBootApplication
 public class ClientAppApplication {
@@ -21,14 +20,12 @@ public class ClientAppApplication {
             return;
         }
 
-        // Default: launch both isolated external client apps simultaneously (:8081 portal + :8082 biblioteca)
         System.setProperty("spring.devtools.restart.enabled", "false");
         new SpringApplicationBuilder(ClientAppApplication.class)
                 .profiles("portal")
                 .properties("spring.jmx.enabled=false", "spring.devtools.livereload.enabled=false")
                 .run(args);
 
-        // IntelliJ injects -Dspring.application.admin.enabled=true; disable it on the 2nd context to avoid JMX collision
         System.setProperty("spring.application.admin.enabled", "false");
         new SpringApplicationBuilder(ClientAppApplication.class)
                 .profiles("biblioteca")
@@ -42,7 +39,14 @@ public class ClientAppApplication {
         if ((prop != null && !prop.isBlank()) || (env != null && !env.isBlank())) {
             return true;
         }
-        return args != null && Arrays.stream(args).anyMatch(arg -> arg.startsWith("--spring.profiles.active="));
+        if (args != null) {
+            for (String arg : args) {
+                if (arg.startsWith("--spring.profiles.active=")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public static void loadEnv() {
